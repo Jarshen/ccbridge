@@ -243,9 +243,9 @@ test('CC output keeps the listening turn observed before generation',async t=>{
 
 test('Claude text-only packets preserve interior prose quotes and JSON escapes; malformed fields stay rejected',async t=>{
   const f=fixture(t),h=f.boot();
-  h.answer=String.raw`ASTRA {"text":"目标："怜爱感"（温柔）。\n路径 C:\\tmp 和 \"示例\"。"}`;
+  h.answer=String.raw`ASTRA {"text":"目标："幂等写入"（可重试）。\n路径 C:\\tmp 和 \"示例\"。"}`;
   await h.turn(f.pair,'review');
-  assert.deepEqual(f.mail().map(m=>m.body),['目标："怜爱感"（温柔）。\n路径 C:\\tmp 和 "示例"。']);
+  assert.deepEqual(f.mail().map(m=>m.body),['目标："幂等写入"（可重试）。\n路径 C:\\tmp 和 "示例"。']);
   h.answer='ASTRA {"text":"broken "field","reply_to":bad}';
   await assert.rejects(h.turn(f.pair,'review again'));
   assert.equal(f.mail().length,1);
@@ -547,7 +547,8 @@ test('explicit CC delivery is a fresh one-way letter after the task, ordinary pr
 test('Desktop mail defers during active and background CC work, then returns once', async t => {
   const f = fixture(t), h = f.boot(), {cc, desktop} = f.pair;
   await h.turn(f.pair, 'remember receiver');
-  const id = 'ab071923-beca-4afe-9b82-9a8f4d28e908';
+  // Synthetic request fixture; the expected receipt is UUIDv5(request ID, "reply").
+  const id = '00000000-0000-4000-8000-000000000001';
   f.legacy('desktop', desktop, 'question', id, 'required');
   f.store('desktop_send', desktop, 'question', id, 'required');
   for (const busy of [h.processing, h.background]) {
@@ -568,7 +569,7 @@ test('Desktop mail defers during active and background CC work, then returns onc
   const receipts = h.queued.filter(q => q.prompt.includes(id));
   assert.equal(receipts.length, 1);
   assert.equal(receipts[0].thread, desktop);
-  assert.equal(checkReply(receipts[0].prompt,id,cc,desktop,h.answer),'2af80c46-d842-5ec4-82a2-155649dbbeb4');
+  assert.equal(checkReply(receipts[0].prompt,id,cc,desktop,h.answer),'ba5fb1a9-b7e4-5735-a345-c1cf861d7f99');
 });
 
 for (const [code, syscall, expected] of [
@@ -919,11 +920,11 @@ test('each welcome reads the current role file in its recipient project when rea
 
 test('explicit ASTRA at the end of a welcome reply is registered once, including across restart',async t=>{
   const f=fixture(t),h=f.boot({defaultUserId:()=>17}),pair=f.session();
-  h.answer='收到。我会向 Astra 传达任务。\n\n---\n\n'+packet('调整额角发束\n请核对正面与侧面。');
+  h.answer='收到。我会向 Astra 传达任务。\n\n---\n\n'+packet('调整批处理阈值\n请核对吞吐量与延迟。');
   await Promise.all([h.tick(),h.tick()]);
   const [letter]=f.mail();
   assert.equal(f.mail().length,1);
-  assert.equal(letter.body,'调整额角发束\n请核对正面与侧面。');
+  assert.equal(letter.body,'调整批处理阈值\n请核对吞吐量与延迟。');
   assert.equal(letter.source,'cc');assert.equal(letter.reply_mode,'none');
   assert.equal(h.calls.at(-1).writer.events.at(-1).text,'已登记 · '+letter.id);
   const after=f.boot();
@@ -1067,12 +1068,12 @@ test('long shared final archives verbatim, returns one short letter and reports 
     open('c','Bash',{command:'cd "samples" && start "" "motion.mp4"'}),done('c',''),
     open('d','Bash',{command:'echo start "" "pretend.mp4"'}),done('d',''),
     open('e','Read',{file_path:'metrics.txt'}),done('e','1\tmeasured at 30 fps')];
-  const full='推荐：保留乙。\n依据：边缘清楚。\n'+'其他细节🌱。'.repeat(750)+'\n保留意见：原速未核验。';
+  const full='推荐：保留乙。\n依据：计数一致。\n'+'其他细节🌱。'.repeat(750)+'\n保留意见：峰值负载未核验。';
   h.answer=full;
   await h.tick();
   const letters=f.mail();assert.equal(letters.length,2);
   const wire=letters[1].body;
-  for(const expected of ['保留乙','边缘清楚','原速未核验','review_report.py',id,'frame_008.png','播放器启动命令成功']) assert.ok(wire.includes(expected),expected);
+  for(const expected of ['保留乙','计数一致','峰值负载未核验','review_report.py',id,'frame_008.png','播放器启动命令成功']) assert.ok(wire.includes(expected),expected);
   assert.ok(Array.from(wire).length<2500);
   const report=key=>JSON.parse(execFileSync(python,['-B','-X','utf8','review_report.py','--store',f.storePath,'--binding','1','--id',key],{cwd:daily,encoding:'utf8'}));
   assert.equal(report(letters[1].id).full_text,full);
@@ -1091,10 +1092,10 @@ test('explicit long send and reverse file review preserve full reports and rejec
   await h.turn(p,'setup');await h.tick();
   reviewRelay(f,p.desktop,'send','--binding','1','--id',id,'--text','compare','--review');
   const full='A shared paragraph with details.\n'.repeat(180)+'final caveat';
-  h.onRequest=q=>q.options.mcpServers.daily_pair.send(full,2,false,id,'Keep B; edge clear; timing open.');
+  h.onRequest=q=>q.options.mcpServers.daily_pair.send(full,2,false,id,'Keep B; counts match; peak load untested.');
   await h.tick();
   assert.equal(f.mail().length,2);
-  assert.ok(f.mail()[1].body.includes('Keep B; edge clear; timing open.'));
+  assert.ok(f.mail()[1].body.includes('Keep B; counts match; peak load untested.'));
   assert.equal(f.db.prepare('SELECT full_text FROM review_reports WHERE request_id=?').get(id).full_text,full);
   let request;h.onRequest=q=>{request=q.options.mcpServers.daily_pair.send('compare next',3,true);};
   await h.turn(p,'start review');

@@ -35,15 +35,15 @@ function fixture(t,side='cc') {
   const sample=path.join(dir,'sample');fs.writeFileSync(sample,'v1');
   const common=['--binding','1'];
   const note=(base,topic,text)=>cli('note',...common,'--base',String(base),'--topic',topic,'--text',text,'--kind','用户局部认可','--evidence','week 1 original','--file',sample);
-  note(0,'colour','only colour accepted');
-  assert.throws(()=>note(0,'colour','late result'));
-  const ticket=cli('prepare',...common,'--side',side,'--index',index,'--candidate',candidate,'--work','new owner compares shape; colour kept');
+  note(0,'schema','only the schema was accepted');
+  assert.throws(()=>note(0,'schema','late result'));
+  const ticket=cli('prepare',...common,'--side',side,'--index',index,'--candidate',candidate,'--work','new owner compares latency; schema retained');
   const status=()=>cli('status',ticket.ticket);
   const state={busy:false,backlog:false};
   const host=handoffs({db,desktopDb:idx,sessions:{getSessionById:id=>idx.prepare('SELECT * FROM sessions WHERE session_id=?').get(id)},
     runtime:{hasBackgroundWork:()=>false},runRegistry:{isProcessing:()=>state.busy},externalBusy:async()=>false,
     history:()=>idx,backlog:()=>state.backlog,boot});
-  const response='colour only; compare shape\n接续核对 '+ticket.ticket;
+  const response='schema accepted; compare latency\n接续核对 '+ticket.ticket;
   const ready=()=>{
     if(side==='cc') host.claimReadback('接续检查 '+ticket.ticket,{sessionId:candidate,cwd:dir}).finish(response);
     else idx.prepare("INSERT INTO thread_items VALUES(?,'turn','final','agentMessage',?)").run(candidate,JSON.stringify({type:'agentMessage',text:response}));
@@ -63,7 +63,7 @@ for(const side of ['cc','desktop']) test('atomic takeover, preserved history, st
   assert.equal(next.cc, side==='cc'?f.candidate:f.old);
   assert.equal(next.desktop,side==='cc'?f.desktop:f.candidate);
   assert.ok(f.db.prepare('SELECT 1 FROM paired_inboxes WHERE binding_id=? AND turn IS NULL').get(next.id));
-  assert.equal(f.cli('show','--binding',String(next.id),'--side',side).notes[0].body,'only colour accepted');
+  assert.equal(f.cli('show','--binding',String(next.id),'--side',side).notes[0].body,'only the schema was accepted');
   assert.throws(()=>f.py(['-c','import sys;from storage import Store;Store(sys.argv[1]).cc_send(1,*sys.argv[2:])',f.store,f.old,f.native,'late',randomUUID()]));
   assert.throws(()=>f.py(['-c','import sys;from storage import Store;Store(sys.argv[1]).desktop_send(sys.argv[2],"late",sys.argv[3],expected_binding=1)',f.store,f.desktop,randomUUID()]));
 });
@@ -72,7 +72,7 @@ for(const [label,breakIt,expected] of [
   ['active Claude',f=>f.state.busy=true,/运行中的回合/],
   ['active Desktop',f=>f.idx.exec("UPDATE thread_turns SET status='inProgress'"),/仍在执行/],
   ['changed Desktop after staging',f=>f.idx.exec('UPDATE thread_turns SET completed_at=unixepoch()'),/有活动/],
-  ['new direction',f=>f.note(1,'colour','revised direction'),/已变化/],
+  ['new direction',f=>f.note(1,'schema','revised direction'),/已变化/],
   ['replaced sample',f=>fs.writeFileSync(f.sample,'v2'),/样品已改变/],
   ['late mail',f=>f.db.prepare("INSERT INTO mail(id,binding_id,source,body) VALUES(?,1,'cc','late')").run(randomUUID()),/来信已变化/],
   ['restart',f=>f.db.exec("UPDATE continuity_tickets SET boot='other'"),/桥已重启/],
@@ -131,16 +131,16 @@ test('aborted second readback cannot reuse the previous successful answer',t=>{
 test('shared direction keeps authorization, recommendation and measurement independently through handoff',t=>{
   const f=fixture(t);
   let rev=1;
-  const note=(kind,source,text)=>f.cli('note','--binding','1','--base',String(rev),'--topic','contour',
+  const note=(kind,source,text)=>f.cli('note','--binding','1','--base',String(rev),'--topic','batch size',
     '--kind',kind,'--source',source,'--text',text,'--evidence','native turn or measured sample').revision;
-  rev=note('用户授权','用户','continue refinement');rev=note('方案建议','Opus','try a smaller tip');
+  rev=note('用户授权','用户','continue load testing');rev=note('方案建议','Opus','try a smaller batch');
   rev=note('实测事实','Astra','first measurement');rev=note('实测事实','Astra','verified measurement');
   assert.throws(()=>note('用户授权','Opus','model suggestion'));
   const packet=f.cli('prepare','--binding','1','--side','cc','--index',path.join(path.dirname(f.store),'index.sqlite'),
     '--candidate',f.candidate,'--work','continue the comparison');
-  assert.deepEqual(packet.notes.filter(n=>n.topic==='contour').map(n=>[n.source,n.kind,n.body]),[
-    ['用户','用户授权','continue refinement'],['Opus','方案建议','try a smaller tip'],['Astra','实测事实','verified measurement']]);
-  assert.equal(packet.notes.find(n=>n.topic==='colour').source,null);
+  assert.deepEqual(packet.notes.filter(n=>n.topic==='batch size').map(n=>[n.source,n.kind,n.body]),[
+    ['用户','用户授权','continue load testing'],['Opus','方案建议','try a smaller batch'],['Astra','实测事实','verified measurement']]);
+  assert.equal(packet.notes.find(n=>n.topic==='schema').source,null);
 });
 
 test('focus replaces history in both packets, preserves live constraints, version guards and historical lookup',async t=>{
@@ -148,21 +148,21 @@ test('focus replaces history in both packets, preserves live constraints, versio
   rev=f.note(rev,'trial A','old test').revision;
   rev=f.note(rev,'trial B','abandoned').revision;
   const focus=base=>f.cli('focus','--binding','1','--base',String(base),'--adopted','released passive variant',
-    '--closed','A and B closed','--next-step','mouth only','--keep','1','--evidence','user decision and release report');
+    '--closed','A and B closed','--next-step','verify retry latency','--keep','1','--evidence','user decision and release report');
   assert.throws(()=>focus(1));
   const selected=focus(rev);rev=selected.revision;
-  assert.equal(f.cli('show','--binding','1','--side','desktop').overview.next_step,'mouth only');
-  const scope=['prepare','--binding','1','--index',path.join(path.dirname(f.store),'index.sqlite'),'--candidate',f.candidate,'--work','verify mouth'];
+  assert.equal(f.cli('show','--binding','1','--side','desktop').overview.next_step,'verify retry latency');
+  const scope=['prepare','--binding','1','--index',path.join(path.dirname(f.store),'index.sqlite'),'--candidate',f.candidate,'--work','verify retry latency'];
   for(const side of ['cc','desktop']){
     const packet=f.cli(...scope,'--side',side);
     assert.equal(packet.overview.adopted,'released passive variant');assert.equal(packet.overview.closed,'A and B closed');
-    assert.deepEqual(packet.notes.map(n=>n.topic),['colour']);assert.match(packet.history,/--history --through/);
+    assert.deepEqual(packet.notes.map(n=>n.topic),['schema']);assert.match(packet.history,/--history --through/);
   }
   f.note(rev,'new evidence','verified after focus');
   const view=f.cli('show','--binding','1','--side','cc');
-  assert.deepEqual(view.notes.map(n=>n.topic),['colour','new evidence']);
+  assert.deepEqual(view.notes.map(n=>n.topic),['schema','new evidence']);
   const archived=f.cli('show','--binding','1','--side','cc','--history','--through',String(rev));
-  assert.deepEqual(archived.notes.map(n=>n.topic),['colour','trial A','trial B']);assert.equal(archived.overviews.length,1);
+  assert.deepEqual(archived.notes.map(n=>n.topic),['schema','trial A','trial B']);assert.equal(archived.overviews.length,1);
 });
 
 for(const side of ['cc','desktop']) test('silent progress follows an explicit takeover: '+side,async t=>{
