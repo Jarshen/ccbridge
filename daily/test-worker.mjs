@@ -1112,6 +1112,78 @@ function progressCli(f,...args) {
     cwd:daily,encoding:'utf8',windowsHide:true,stdio:['ignore','pipe','pipe']}));
 }
 
+test('review pauses for two evidence turns across restart; only explicit final settles it',async t=>{
+  const f=fixture(t),p=f.pair,mcp={makeSendServer:send=>({send})};
+  let h=f.boot(mcp);
+  await h.turn(p,'setup');await h.tick();
+  const review=randomUUID(),first=randomUUID(),second=randomUUID();
+  const relay=(...args)=>reviewRelay(f,p.desktop,...args);
+  const receipt=id=>relay('receipt','--id',id);
+  const send=(id,flag,target,body)=>relay('send','--binding','1','--id',id,flag,target,'--text',body);
+  relay('send','--binding','1','--id',review,'--text','Investigate regression','--review');
+  const ask=(q,id,body)=>q.options.mcpServers.daily_pair.send(body,1,false,null,null,id);
+  h.onRequest=q=>{
+    q.options.mcpServers.daily_pair.send('baseline observation',0);
+    assert.equal(ask(q,first,'Need trace'),first);
+    assert.throws(()=>q.options.mcpServers.daily_pair.send('premature',2,false,review));
+    q.options.mcpServers.daily_pair.send('interim note',3);
+  };
+  h.answer='Waiting for trace';await h.tick();
+  assert.equal(receipt(review).review_status,'评审待证据');
+  assert.deepEqual(f.mail().map(m=>m.body).slice(-1),['interim note']);
+  h=f.boot(mcp);await h.tick();await h.tick();
+  const result=randomUUID();
+  send(result,'--evidence-to',first,'Only partial; trace.log line 9');
+  send(result,'--evidence-to',first,'Only partial; trace.log line 9');
+  assert.throws(()=>send(randomUUID(),'--evidence-to',first,'different'));
+  h.onRequest=q=>{
+    assert.ok(q.prompt.includes('Need trace') && q.prompt.includes(review));
+    ask(q,second,'Need missing measurement');
+  };
+  h.answer='Checking missing material';await h.tick();
+  assert.equal(receipt(review).conclusion_id,null);
+  assert.equal(receipt(first).evidence_result_id,result);
+  assert.equal(receipt(result).evidence_review_id,review);
+  await h.tick();
+  send(randomUUID(),'--evidence-to',second,'Unavailable: source log rotated');
+  h.onRequest=q=>q.options.mcpServers.daily_pair.send('Partial evidence; cause unresolved',3,false,review);
+  await h.tick();await h.tick();
+  const final=receipt(review).conclusion_id;
+  assert.ok(final);assert.equal(receipt(review).evidence_requests.length,2);
+  assert.equal(h.queued.filter(m=>m.prompt.includes(final)).length,1);
+  const count=f.mail().length;await h.tick();assert.equal(f.mail().length,count);
+});
+
+test('SDK validation failure before the send handler leaves the review open',async t=>{
+  const f=fixture(t),h=f.boot(),p=f.pair,id=randomUUID();
+  await h.turn(p,'setup');await h.tick();
+  reviewRelay(f,p.desktop,'send','--binding','1','--id',id,'--text','inspect','--review');
+  h.raw=[{type:'assistant',message:{content:[{type:'tool_use',name:'mcp__daily_pair__send',
+    id:'tool-1',input:{evidence:'invalid UUID',text:'need log'}}]}},
+    {type:'user',message:{content:[{type:'tool_result',tool_use_id:'tool-1',is_error:true,content:'Invalid UUID'}]}}];
+  h.answer='Unable to register; still waiting';await h.tick();
+  assert.equal(f.mail().length,1);
+  assert.equal(reviewRelay(f,p.desktop,'receipt','--id',id).conclusion_id,null);
+});
+
+test('direct evidence preserves event identity, route and withdrawal without starting another turn',async t=>{
+  const f=fixture(t),mcp={makeSendServer:send=>({send})},h=f.boot(mcp),p=f.pair,id=randomUUID();
+  h.onRequest=q=>q.options.mcpServers.daily_pair.send('Compare latest measurements',7,false,null,null,id);
+  await h.turn(p,'open problem');await h.turn(p,'retry');
+  assert.equal(f.mail().length,1);
+  const other=f.session();
+  assert.throws(()=>reviewRelay(f,other.desktop,'send','--binding','2','--id',randomUUID(),'--text','foreign','--evidence-to',id));
+  assert.throws(()=>f.store('unbind',1),/证据/);
+  const reply=randomUUID();
+  reviewRelay(f,p.desktop,'send','--binding','1','--id',reply,'--text','See results.txt','--evidence-to',id);
+  const close=(binding)=>progressCli(f,'close-evidence','--binding',binding,'--request-id',id,'--reason','topic replaced');
+  assert.throws(()=>close('2'));close('1');
+  assert.ok(f.mail().every(m=>m.state==='cancelled'));
+  const after=f.boot();await after.tick();assert.equal(after.requests.filter(r=>r.content.includes('See results.txt')).length,0);
+  assert.match(reviewRelay(f,p.desktop,'receipt','--id',reply).evidence_status,/topic replaced/);
+  f.store('unbind',1);
+});
+
 test('explicit status is silent until a real review, survives restart and preserves ordinary immediate letters',async t=>{
   const f=fixture(t),p=f.pair,first=f.boot();
   await first.turn(p,'setup');await first.tick();

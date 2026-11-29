@@ -92,6 +92,17 @@ for(const state of ['queued','unknown','notified']) test('preexisting '+state+' 
   assert.deepEqual(f.db.prepare('SELECT binding_id,body,state FROM mail WHERE id=?').get(id),{binding_id:1,body:'original',state});
 });
 
+test('single-side takeover waits for evidence or an explicit disposition',async t=>{
+  const f=fixture(t),id=randomUUID();
+  f.db.prepare("INSERT INTO mail(id,binding_id,source,body,state) VALUES(?,1,'cc','question','notified')").run(id);
+  f.db.prepare("INSERT INTO evidence_requests(request_id,question) VALUES(?,'question')").run(id);
+  f.db.exec('UPDATE continuity_tickets SET mail_seq=1');
+  f.ready();assert.match((await f.attempt()).detail,/close-evidence/);
+  f.cli('close-evidence','--binding','1','--request-id',id,'--reason','user changed the question');
+  assert.equal((await f.attempt()).state,'committed');
+  assert.equal(f.db.prepare('SELECT closed_reason FROM evidence_requests WHERE request_id=?').get(id).closed_reason,'user changed the question');
+});
+
 test('wrong sample answer keeps original pair; evidence check stays outside candidate packet',async t=>{
   const f=fixture(t);
   const ticket=f.cli('prepare','--binding','1','--side','cc','--index',path.join(path.dirname(f.store),'index.sqlite'),

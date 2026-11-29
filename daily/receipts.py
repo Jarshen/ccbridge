@@ -38,8 +38,11 @@ def enrich(store, history_path, rows, only_id=None):
                 JOIN review_materials m ON m.request_id=r.request_id
                 WHERE ? IS NULL OR r.request_id=? OR r.conclusion_id=? ORDER BY m.rowid""",(only_id,only_id,only_id)):
             evidence_by_request.setdefault(key,[]).append(dict(kind=kind,name=name))
+        inquiries=db.execute("""SELECT request_id,review_id,result_id,closed_reason FROM evidence_requests
+            WHERE ? IS NULL OR ? IN (request_id,review_id,result_id) ORDER BY rowid""",(only_id,only_id)).fetchall()
         if only_id:
             selected={only_id,*(r[0] for r in reviews),*(r[1] for r in reviews)}
+            selected.update(key for inquiry in inquiries for key in inquiry[:3])
             rows=[m for m in rows if m['id'] in selected]
         saved = dict(db.execute('SELECT mail_id,turn_id FROM delivery_evidence'))
         has_inbox = db.execute("SELECT 1 FROM sqlite_master WHERE name='paired_letters'").fetchone()
@@ -98,6 +101,8 @@ def enrich(store, history_path, rows, only_id=None):
                              reply=None,reply_mode='none',created=f['created'],cc=f['cc'],desktop=f['desktop'],
                              cc_title=f['cc_title'],desktop_title=f['desktop_title']))
         by_id={r['id']:r for r in rows}
+        awaiting={parent for _,parent,answer,reason in inquiries if parent and not reason
+                  and by_id.get(answer,{}).get('receipt')!='delivered'}
         for key,result,closed,archived in reviews:
             request=by_id.get(key)
             if not request:
@@ -114,6 +119,9 @@ def enrich(store, history_path, rows, only_id=None):
                        'registered':'结论已登记，待送达'}.get(stage,'结论投递待核对 · '+stage)
                 label+=' · '+result
                 action='在发起方聊天核对结论。' if stage=='delivered' else '用结论编号核对其投递进度。'
+            elif key in awaiting:
+                label='评审待证据'
+                action='等候原索证返回；按索证编号查询进展。'
             elif request['state']=='notified' and request['source']=='desktop':
                 label='评审回合已结束，待回传结论'
                 action='在原评审会话用 send 的 review_to 和此原信编号补交可共享的结论。'
@@ -134,6 +142,24 @@ def enrich(store, history_path, rows, only_id=None):
                     item['receipt_evidence']+='\n本回合材料：'+'；'.join(m['kind']+' · '+m['name'] for m in materials)
                 elif archived:
                     item['receipt_evidence']+='\n本回合无可核对的图像或播放器工具回执。'
+        for request,parent,result,closed in inquiries:
+            stage=by_id.get(result,{}).get('receipt','registered') if result else None
+            request_stage=by_id.get(request,{}).get('receipt')
+            if closed:
+                status='已关闭 · '+closed
+            elif result:
+                status='证据已送达原会话' if stage=='delivered' else '返回投递状态 · '+stage
+            elif request_stage in ('unknown','failed','cancelled'):
+                status='请求需核对 · '+request_stage
+            else:
+                status='待 Astra 返回证据'
+            for key in (request,result):
+                if key in by_id:
+                    by_id[key].update(evidence_request_id=request,evidence_review_id=parent,
+                                      evidence_result_id=result,evidence_status=status)
+                    by_id[key]['receipt_evidence']+=' · '+status
+            if parent in by_id:
+                by_id[parent].setdefault('evidence_requests',[]).append(dict(request=request,result=result,status=status))
         if only_id:
             rows=[r for r in rows if r['id']==only_id]
     for row in rows:

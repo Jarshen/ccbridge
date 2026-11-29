@@ -124,6 +124,15 @@ def run(args):
             return dict(binding=args.binding,through=limit,notes=notes(db,root,args.side,True,limit),
                         overviews=[dict(r) for r in focuses])
         route, root = active(db, args.binding)
+        if args.command=="close-evidence":
+            if not args.reason.strip():
+                raise ValueError("请记录撤回或改题原因")
+            changed=db.execute("""UPDATE evidence_requests SET closed_reason=? WHERE request_id=?
+                AND closed_reason IS NULL AND EXISTS(SELECT 1 FROM mail WHERE id=request_id AND binding_id=?)""",
+                (args.reason,args.request_id,args.binding)).rowcount
+            if not changed:
+                raise ValueError("该配对没有对应的可关闭证据请求")
+            return dict(request=args.request_id,closed_reason=args.reason)
         if args.command=="close-review":
             if not args.reason.strip():
                 raise ValueError("请记录该评审如何处置")
@@ -269,10 +278,11 @@ def main():
             cmd.add_argument("--candidate",required=True)
             cmd.add_argument("--work",required=True)
             cmd.add_argument("--expect",action="append",default=[],help="可选的客观样品标识，要求候选答复含此值；不放入交接包")
-    close=commands.add_parser("close-review",help="核对后关闭尚无结论的评审，保留原信及处置理由")
-    close.add_argument("--binding",required=True,type=int)
-    close.add_argument("--request-id",required=True)
-    close.add_argument("--reason",required=True)
+    for name in ("close-review","close-evidence"):
+        close=commands.add_parser(name,help="关闭原问题，保留原信及处置理由")
+        close.add_argument("--binding",required=True,type=int)
+        close.add_argument("--request-id",required=True)
+        close.add_argument("--reason",required=True)
     for name in ("request","status","cancel"):
         cmd = commands.add_parser(name)
         cmd.add_argument("ticket")

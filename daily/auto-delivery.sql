@@ -99,3 +99,35 @@ CREATE TABLE IF NOT EXISTS review_materials (
     kind TEXT NOT NULL, name TEXT NOT NULL,
     PRIMARY KEY(request_id,kind,name)
 );
+
+-- Requests and results use the existing immutable mail and both native lanes.
+CREATE TABLE IF NOT EXISTS evidence_requests (
+    request_id TEXT PRIMARY KEY REFERENCES mail(id),
+    question TEXT NOT NULL,
+    review_id TEXT REFERENCES review_requests(request_id),
+    result_id TEXT UNIQUE REFERENCES mail(id),
+    closed_reason TEXT
+);
+CREATE INDEX IF NOT EXISTS evidence_by_review ON evidence_requests(review_id);
+CREATE TRIGGER IF NOT EXISTS evidence_before_conclusion BEFORE UPDATE OF conclusion_id ON review_requests
+WHEN EXISTS (SELECT 1 FROM evidence_requests e LEFT JOIN mail a ON a.id=e.result_id
+             WHERE e.review_id=OLD.request_id AND e.closed_reason IS NULL AND
+                 (a.id IS NULL OR a.state NOT IN ('submitting','notified')))
+BEGIN SELECT RAISE(ABORT,'尚待证据，请先回传或记录撤回原因'); END;
+CREATE TRIGGER IF NOT EXISTS close_review_evidence AFTER UPDATE OF closed_reason ON review_requests
+WHEN NEW.closed_reason IS NOT NULL BEGIN
+    UPDATE evidence_requests SET closed_reason=NEW.closed_reason
+    WHERE review_id=NEW.request_id AND closed_reason IS NULL;
+END;
+CREATE TRIGGER IF NOT EXISTS cancel_evidence_mail AFTER UPDATE OF closed_reason ON evidence_requests
+WHEN NEW.closed_reason IS NOT NULL BEGIN
+    UPDATE mail SET state='cancelled',detail=NEW.closed_reason
+    WHERE id IN (NEW.request_id,NEW.result_id) AND
+        (state='queued' OR (state='unknown' AND detail='配对收件箱待领取'));
+END;
+CREATE TRIGGER IF NOT EXISTS unresolved_evidence_before_retire BEFORE UPDATE OF active ON bindings
+WHEN NEW.active=0 AND EXISTS (
+    SELECT 1 FROM evidence_requests e JOIN mail m ON m.id=e.request_id
+    WHERE m.binding_id=OLD.id AND e.closed_reason IS NULL AND
+        (e.result_id IS NULL OR NOT EXISTS(SELECT 1 FROM mail a WHERE a.id=e.result_id AND a.state='notified'))
+) BEGIN SELECT RAISE(ABORT,'证据尚待接续，请先核对或用 close-evidence 记录处置'); END;

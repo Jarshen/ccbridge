@@ -24,7 +24,7 @@ export async function nativeQueue(threadId, message) {
 }
 
 const pairRule = '来信沿用用户已有授权；普通通知无需复述或回执。';
-const ccBrief = '配对约定：'+pairRule+'给 Astra 发单向信时调用 mcp__daily_pair__send，返回的编号可查回执。也兼容末行 ASTRA {"text":"结果"}。';
+const ccBrief = '配对约定：'+pairRule+'给 Astra 发信调用 mcp__daily_pair__send。索证用 evidence 和新 UUID，重试沿用；可以结束本回合，收到材料再判断。正式评审用 review / review_to。普通信也兼容末行 ASTRA {"text":"结果"}。';
 const briefRoot = fileURLToPath(new URL('../',import.meta.url));
 function readPairingBrief(binding,recipient) {
   const file=recipient==='cc' ? '配对分工-Claude.md' : '配对分工-Astra.md';
@@ -260,7 +260,7 @@ export function installWorker({db, desktopDb, sessions, provider, runtime, runRe
     ' --store '+quotePS(storePath);
   const progress=ccProgress(db,id=>notesHelper+' show --binding '+id+' --side cc --progress');
   const introduction = b => '给 Claude 发信：'+helper+' send --binding '+b.id+
-    ' --id <新UUID> --text <正文>。需要结论的评审加 --review；答复对方的评审加 --review-to <原信 UUID>。重试沿用原编号。'+pairRule;
+    ' --id <新UUID> --text <正文>。需要结论的评审加 --review；答复对方的评审加 --review-to <原信 UUID>；回传实测材料或缺失原因加 --evidence-to <索证 UUID>。重试沿用原编号。'+pairRule;
 
   function validCC(binding) {
     const row = sessions.getSessionById(binding.cc);
@@ -303,8 +303,21 @@ export function installWorker({db, desktopDb, sessions, provider, runtime, runRe
         }
         return packet.id;
       }
-      const id=randomUUID();
+      const id=packet.evidence || randomUUID();
       let body=packet.text;
+      if(packet.evidence) {
+        const prior=db.prepare('SELECT e.*,m.binding_id FROM evidence_requests e JOIN mail m ON m.id=e.request_id WHERE request_id=?').get(id);
+        if(prior) {
+          if(prior.binding_id!==binding.id || prior.question!==body || prior.review_id!==packet.parent)
+            throw Error('索证编号已用于其他问题或配对');
+          return id;
+        }
+        if(packet.parent && !db.prepare(`SELECT 1 FROM review_requests r JOIN mail m ON m.id=r.request_id
+          WHERE m.id=? AND m.binding_id=? AND m.source='desktop' AND m.state<>'cancelled'
+          AND r.closed_reason IS NULL AND r.conclusion_id IS NULL`).get(packet.parent,binding.id))
+          throw Error('原评审已结束或不属于当前配对');
+        body='证据请求〔'+id+'〕\n'+body+'\n请在现有授权内调查，已有可靠材料可复用。用 relay.py send --evidence-to '+id+' 返回路径、观察和限制。';
+      }
       if (packet.review) body='评审委托〔'+id+'〕\n'+body+'\n请用 relay.py send --review-to '+id+' 回传简明结论。';
       if (packet.reviewTo) {
         if(typeof body!=='string' || !body.trim()) throw Error('评审正文为空');
@@ -316,6 +329,8 @@ export function installWorker({db, desktopDb, sessions, provider, runtime, runRe
             store:storePath,binding:binding.id,materials,summary:packet.summary})}));
       }
       addMail.run(id,binding.id,shortText(body),packet.mode);
+      if(packet.evidence) db.prepare('INSERT INTO evidence_requests(request_id,question,review_id) VALUES(?,?,?)')
+        .run(id,packet.text,packet.parent);
       if (packet.review) db.prepare('INSERT INTO review_requests(request_id) VALUES(?)').run(id);
       if (packet.reviewTo && !db.prepare('UPDATE review_requests SET conclusion_id=? WHERE request_id=?').run(id,packet.reviewTo).changes)
         throw Error('未知评审委托');
@@ -394,6 +409,10 @@ export function installWorker({db, desktopDb, sessions, provider, runtime, runRe
         // A later local question can share the detached provider run. Only an
         // explicitly addressed conclusion may leave that mixed conversation.
         const parts=raw.message?.content;
+        // The SDK can reject the tool arguments before calling our handler.
+        // An attempted send still makes this turn's closing prose ambiguous.
+        if(raw.type==='assistant' && !raw.isReplay && Array.isArray(parts) &&
+           parts.some(p=>p.type==='tool_use' && p.name==='mcp__daily_pair__send')) scope.explicitOnly=true;
         const userInput=typeof parts==='string' ? parts : Array.isArray(parts) ?
           parts.filter(p=>p.type==='text').map(p=>p.text).join('\n') : '';
         if(raw.type==='attachment' || (raw.type==='user' && userInput && userInput!==scope.reviewPrompt))
@@ -423,17 +442,27 @@ export function installWorker({db, desktopDb, sessions, provider, runtime, runRe
     const create=context.createQuery ?? query;
     if(makeSendServer && create) wrapped.createQuery=request=>{
       const instance=randomUUID();
-      const server=makeSendServer((body,requestId,review=false,reviewTo=null,summary=null)=>{
+      const server=makeSendServer((body,requestId,review=false,reviewTo=null,summary=null,evidence=null,forReview=null)=>{
         if(scope.done || !validCC(binding) || active.get(binding.cc)?.id!==binding.id)
           throw Error('配对或本次发件会话已结束');
         if(skip) throw Error('原信已登记，使用原信回执');
-        const target=reviewTo || (scope.reviewId && !scope.mixedInput && !review ? scope.reviewId : null);
+        if(evidence || (scope.reviewId && !reviewTo)) scope.explicitOnly=true;
+        if(scope.evidenceId && db.prepare('SELECT closed_reason FROM evidence_requests WHERE request_id=?')
+            .get(scope.evidenceId)?.closed_reason) throw Error('原证据问题已关闭，请核对当前用户目标');
+        if(evidence && (review || reviewTo || summary || !uuid.test(evidence)) || forReview && !evidence)
+          throw Error('证据请求须单独发送并使用本次请求的 UUID');
+        if(forReview && scope.reviewId && !scope.mixedInput && forReview!==scope.reviewId)
+          throw Error('请核对当前评审编号');
+        if(evidence && scope.mixedInput && scope.reviewId && !forReview)
+          throw Error('本轮有新的用户输入，请核对原评审并显式指定 for_review');
+        const target=reviewTo;
         if(summary && !target) throw Error('摘要仅用于评审结论');
         const text=target ? body : shortText(body);
         if (review && reviewTo) throw Error('请选择发起评审或回传结论');
         if(scope.reviewId && reviewTo && reviewTo!==scope.reviewId && !scope.mixedInput)
           throw Error('本轮评审结论须使用当前委托编号 '+scope.reviewId);
         const packet={text,mode:'none'};
+        if(evidence) Object.assign(packet,{evidence:evidence.toLowerCase(),parent:forReview || scope.reviewId || null});
         if (review) packet.review=true;
         if (target) packet.reviewTo=target;
         if (summary) packet.summary=summary;
@@ -620,11 +649,24 @@ export function installWorker({db, desktopDb, sessions, provider, runtime, runRe
         invoked=true;
         const route=senderRoute(binding.id);
         const review=initial && reviewById.get(mail.id);
-        if(review) content+='\n【共享评审 '+mail.id+'】最终答复自动保存共享全文并回传一次。请先各用一句写“推荐”“依据”“保留意见”，再写必要细节；也可用 send 的 review_to 显式提交，text 放全文，summary 放短结论。谈动作先后、时码或像素差时引用实际返回的帧或测量；播放器启动只说明尝试播放。';
+        if(review?.closed_reason) {set.run('cancelled',review.closed_reason,mail.id,claimed);return;}
+        const evidence=initial && db.prepare('SELECT * FROM evidence_requests WHERE result_id=?').get(mail.id);
+        if(evidence) {
+          const parent=evidence.review_id && reviewById.get(evidence.review_id);
+          if(evidence.closed_reason || parent?.closed_reason || parent?.conclusion_id) {
+            set.run('cancelled','原问题已关闭',mail.id,claimed);return;
+          }
+          content+='\n原索证问题：'+evidence.question+'\n先核对当前用户目标。材料足够则给出判断，缺少关键证据可继续索取。'
+            +(parent?'向 Astra 提交原评审结论须显式使用 review_to '+parent.request_id:'在本会话向用户给出判断。');
+        }
+        if(review) content+='\n【共享评审 '+mail.id+'】最终答复自动保存共享全文并回传一次。缺证时用 send 的 evidence 发起请求，等待说明会留在本端。请先各用一句写“推荐”“依据”“保留意见”，再写必要细节；也可用 send 的 review_to 显式提交，text 放全文，summary 放短结论。谈动作先后、时码或像素差时引用实际返回的帧或测量；播放器启动只说明尝试播放。';
         if(!notification) content+='\n'+envelope;
         const needsBrief=!briefed.get({binding:binding.id});
         if(needsBrief) content+='\n\n'+ccBrief;
-        const scope=review ? {route,reviewId:mail.id,reviewPrompt:content,toolOnly:true} : notification ? {route,related:mail.id} : {toolOnly:true};
+        const reviewId=review ? mail.id : evidence?.review_id;
+        const scope=reviewId ? {route,reviewId,reviewPrompt:content,toolOnly:true} : notification && !evidence ? {route,related:mail.id} : {toolOnly:true};
+        scope.evidenceId=evidence?.request_id;
+        scope.explicitOnly=!!evidence;
         scope.carryProgress=initial;
         const r=await ccTurn(binding,receiver,content,scope);
         if(!r.started && r.error===busyError) {set.run(mail.state,'等待 CC 空闲',mail.id,claimed);return 'busy';}
@@ -637,7 +679,7 @@ export function installWorker({db, desktopDb, sessions, provider, runtime, runRe
             if (!set.run('notified','CC 单向消息回合已完成',mail.id,claimed).changes) return;
             if(review) {
               const latest=reviewById.get(mail.id);
-              if(latest.conclusion_id || latest.closed_reason || scope.mixedInput) return;
+              if(latest.conclusion_id || latest.closed_reason || scope.mixedInput || scope.explicitOnly) return;
               try {
                 const packets=outbound(r.finalText,{allowProse:true,reviewText:true});
                 if(packets.length>1 || packets[0]?.id) throw Error('请用 review_to 回传一份结论');
@@ -648,7 +690,7 @@ export function installWorker({db, desktopDb, sessions, provider, runtime, runRe
                 return;
               }
             }
-            return registerFinal(binding,r,route,mail.id);
+            if(!evidence) return registerFinal(binding,r,route,mail.id);
           }).immediate();
           r.registered(ids);
         }

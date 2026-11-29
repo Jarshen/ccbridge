@@ -48,6 +48,18 @@ codex mcp add daily_pair_inbox -- $python -B -X utf8 $inbox serve
 
 长评审可发送摘要、保留全文。用原委托或结论编号运行 `daily/review_report.py`，可核对实际投递的信、共享全文和当轮返回的材料。[评审材料与全文](daily/换新说明.md#共享评审的材料与全文)
 
+## Opus 主动索证
+
+在 CloudCLI 的配对聊天直接向 Opus 开题，或由 Astra 用 `relay.py send --review` 邀请评审。需要调查时，Opus 调用 `mcp__daily_pair__send`，`text` 写待解释的问题，`evidence` 填本次生成的 UUID。重试沿用原值。当前共享评审自动关联；隔几个回合再为原评审索证，填 `for_review`。登记后可结束回合。
+
+Astra 从原生队列、项目 hook 或同回合监听收到请求，用本配对的 `relay.py send --binding <配对号> --id <新UUID> --evidence-to <请求UUID> --text <材料位置、观察与局限>` 回传。可使用 `--text-file` 提供短正文，长材料放在双方有权读取的本地路径。材料缺失时写明缺口。需要继续调查，Opus 可发起新的证据请求。用户无需传递编号。
+
+普通单向信只填正文；索证成功后，共享评审保持待结论。收到证据后，Opus 用 `review_to` 显式提交正式结论，长评审继续保留全文。直接开题的判断留在原 Opus 聊天。非紧急进度沿用 `handoff.py note --next-cc`。原授权、工具审批和配对地址继续生效。
+
+`relay.py receipt --id <编号>` 能从索证或返回信查到另一端的编号、关联评审和送达情况。改题或放弃时，执行 `handoff.py close-evidence --binding <配对号> --request-id <索证UUID> --reason <原因>`；撤回整项评审用 `close-review`，关联索证一并关闭。已进入原生队列的通知可能仍可见，过期返回会被拒绝。未知投递先核对原会话。未完证据会阻止换绑和单侧换新。
+
+**启用与回退。** 等现有工作结束，正常退出旧桥，从日常入口启动新版。新配对首次通知会带入分工；已有配对可以直接让两端分别读取自己的分工文件和本节，保留现有会话与历史。每端优先使用该端项目目录的同名分工文件，缺少时使用工作台根目录版本。项目有自定义内容时，合并要采用的段落。回退前完成或关闭未决索证、核对在途信件，正常停桥后用原版本启动并沿用原库；新增记录保存在库内，旧版没有索证操作入口。
+
 ## 单侧换新
 
 普通进度可用 `handoff.py note --next-cc` 留给 Claude 的下一次工作回合，记录时不会单独发信或唤起 Claude。用 `handoff.py show --side cc --progress` 查询带入状态。[进度记录用法](daily/换新说明.md#进度留到下次-claude-判断)

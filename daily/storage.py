@@ -129,6 +129,9 @@ class Store:
                 """)
                 db.execute("DROP TRIGGER IF EXISTS attach_pending_to_watch")
                 db.execute("DROP TRIGGER IF EXISTS validate_review_conclusion")
+                db.execute("DROP TRIGGER IF EXISTS cancel_evidence_mail")
+                db.execute("DROP TRIGGER IF EXISTS unresolved_evidence_before_retire")
+                db.execute("DROP TRIGGER IF EXISTS evidence_before_conclusion")
                 db.execute("DROP TABLE mail")
                 db.execute("ALTER TABLE mail_new RENAME TO mail")
             for statement in INDEXES_AND_TRIGGERS:
@@ -242,12 +245,17 @@ class Store:
         return row["id"]
 
     def desktop_send(self, thread_id, text, request_id, reply_mode=None, *, expected_binding=None,
-                     handoff_turn=None, prefer_hook=False, review=False, review_to=None, summary=None):
+                     handoff_turn=None, prefer_hook=False, review=False, review_to=None, summary=None,
+                     evidence_to=None):
         """New letters are one-way. A retry of an older UUID keeps its stored envelope."""
         request_id = _uuid(request_id, "request_id")
         _text(text, "body")
         if review and review_to:
             raise ValueError("请选择发起评审或回传结论")
+        if evidence_to:
+            evidence_to = _uuid(evidence_to, "证据请求 ID")
+            if review or review_to:
+                raise ValueError("证据与评审须分别发送")
         full=text
         if summary is not None and not review_to:
             raise ValueError("摘要仅用于已关联的评审结论")
@@ -263,6 +271,15 @@ class Store:
                 raise ValueError("Expected binding is no longer active for this Desktop thread")
             row = db.execute("SELECT binding_id, source, body FROM mail WHERE id = ?",
                              (request_id,)).fetchone()
+            if evidence_to:
+                question=db.execute("""SELECT e.* FROM evidence_requests e JOIN mail q ON q.id=e.request_id
+                    WHERE q.id=? AND q.binding_id=? AND q.source='cc' AND q.state<>'cancelled'""",
+                    (evidence_to,binding_id)).fetchone()
+                if not question or (not row and (question['closed_reason'] or question['result_id'])):
+                    raise ValueError("该配对没有对应的待返回证据请求；请核对回执")
+                text=f"证据返回〔{evidence_to}〕\n{text}"
+                if len(text)>2500:
+                    raise ValueError("证据返回过长，请提供可回查的材料路径和简短观察")
             if review_to:
                 if __package__:
                     from .review_report import letter
@@ -286,6 +303,8 @@ class Store:
                                (_uuid(handoff_turn,'turn'),binding_id))
                 db.execute("INSERT INTO mail(id, binding_id, source, body, reply_mode) VALUES (?, ?, 'desktop', ?, ?)",
                            (request_id, binding_id, text, "none"))
+                if evidence_to:
+                    db.execute("UPDATE evidence_requests SET result_id=? WHERE request_id=?", (request_id,evidence_to))
                 if review:
                     db.execute("INSERT INTO review_requests(request_id) VALUES(?)", (request_id,))
                 if review_to and not db.execute("UPDATE review_requests SET conclusion_id=? WHERE request_id=?",
@@ -300,6 +319,9 @@ class Store:
                 parent = db.execute("SELECT request_id FROM review_requests WHERE conclusion_id=?", (request_id,)).fetchone()
                 if bool(original)!=review or (parent[0] if parent else None)!=review_to:
                     raise ValueError("该编号的评审用途已改变")
+                evidence=db.execute("SELECT request_id FROM evidence_requests WHERE result_id=?", (request_id,)).fetchone()
+                if (evidence[0] if evidence else None)!=evidence_to:
+                    raise ValueError("该编号的索证用途已改变")
         return request_id
 
     def desktop_reply(self, thread_id, mail_id, text):
