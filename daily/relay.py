@@ -46,6 +46,9 @@ def main():
         sub.add_argument("--id", required=True, help=help_text)
         if command=="send":
             sub.add_argument("--summary",help="评审推荐、依据和保留意见；全文由 --text 或 --text-file 提供")
+            sub.add_argument("--material", nargs=2, action="append", metavar=("说明", "来源"),
+                             help="可重复添加材料。说明版本和可比条件，来源写母片、时码或实验位置")
+            sub.add_argument("--interpretation-file", type=Path, help="另存解读的共享文件，信中只附路径")
             body=sub.add_mutually_exclusive_group(required=True)
             body.add_argument("--text")
             body.add_argument("--text-file",type=Path,help="UTF-8 正文")
@@ -127,6 +130,18 @@ def main():
                 if not turn or not enabled:
                     raise ValueError('--follow requires an active Desktop turn and an automatic one-way binding')
             body=args.text_file.read_text(encoding='utf-8-sig') if args.text_file else args.text
+            if args.material or args.interpretation_file:
+                if not (args.review or args.evidence_to):
+                    raise ValueError("材料清单与另附解读用于 --review 或 --evidence-to")
+                for index, (description, source) in enumerate(args.material or [], 1):
+                    if not description.strip() or not source.strip():
+                        raise ValueError("材料说明与来源均须填写")
+                    body += f"\n[{index}] {description.strip()} · {source.strip()}"
+                if args.interpretation_file:
+                    note = args.interpretation_file.resolve(strict=True)
+                    if not note.is_file():
+                        raise ValueError("解读路径须指向双方可读的文件")
+                    body += f"\n搭档解读（按需打开） {note}"
             mail_id = store.desktop_send(thread, body, args.id, expected_binding=args.binding,
                                          handoff_turn=turn, prefer_hook=not args.follow,review=args.review,review_to=args.review_to,
                                          summary=args.summary,evidence_to=args.evidence_to)

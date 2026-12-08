@@ -24,7 +24,7 @@ export async function nativeQueue(threadId, message) {
 }
 
 const pairRule = '来信沿用用户已有授权；普通通知无需复述或回执。';
-const ccBrief = '配对约定：'+pairRule+'给 Astra 发信调用 mcp__daily_pair__send。索证用 evidence 和新 UUID，重试沿用；可以结束本回合，收到材料再判断。正式评审用 review / review_to。普通信也兼容末行 ASTRA {"text":"结果"}。';
+const ccBrief = '配对约定：'+pairRule+'联系 Astra 用 mcp__daily_pair__send，可发信、索证或委托评审。';
 const briefRoot = fileURLToPath(new URL('../',import.meta.url));
 function readPairingBrief(binding,recipient) {
   const file=recipient==='cc' ? '配对分工-Claude.md' : '配对分工-Astra.md';
@@ -260,7 +260,7 @@ export function installWorker({db, desktopDb, sessions, provider, runtime, runRe
     ' --store '+quotePS(storePath);
   const progress=ccProgress(db,id=>notesHelper+' show --binding '+id+' --side cc --progress');
   const introduction = b => '给 Claude 发信：'+helper+' send --binding '+b.id+
-    ' --id <新UUID> --text <正文>。需要结论的评审加 --review；答复对方的评审加 --review-to <原信 UUID>；回传实测材料或缺失原因加 --evidence-to <索证 UUID>。重试沿用原编号。'+pairRule;
+    ' --id <新UUID> --text <正文>。评审加 --review，重试沿用原编号。'+pairRule;
 
   function validCC(binding) {
     const row = sessions.getSessionById(binding.cc);
@@ -316,7 +316,9 @@ export function installWorker({db, desktopDb, sessions, provider, runtime, runRe
           WHERE m.id=? AND m.binding_id=? AND m.source='desktop' AND m.state<>'cancelled'
           AND r.closed_reason IS NULL AND r.conclusion_id IS NULL`).get(packet.parent,binding.id))
           throw Error('原评审已结束或不属于当前配对');
-        body='证据请求〔'+id+'〕\n'+body+'\n请在现有授权内调查，已有可靠材料可复用。用 relay.py send --evidence-to '+id+' 返回路径、观察和限制。';
+        body='证据请求〔'+id+'〕\n'+body+'\n用 relay.py send --evidence-to '+id+' 返回原件或缺口。';
+        const hint='现场分散可用 --material 多次列出版本、来源和可比条件，供点选追取。影响有效性的事实随材料说明；需要独立初判时，可将你的解读放入 --interpretation-file。';
+        if(Array.from(body+hint).length<=2500) body+=hint;
       }
       if (packet.review) body='评审委托〔'+id+'〕\n'+body+'\n请用 relay.py send --review-to '+id+' 回传简明结论。';
       if (packet.reviewTo) {
@@ -656,10 +658,10 @@ export function installWorker({db, desktopDb, sessions, provider, runtime, runRe
           if(evidence.closed_reason || parent?.closed_reason || parent?.conclusion_id) {
             set.run('cancelled','原问题已关闭',mail.id,claimed);return;
           }
-          content+='\n原索证问题：'+evidence.question+'\n先核对当前用户目标。材料足够则给出判断，缺少关键证据可继续索取。'
+          content+='\n原索证问题：'+evidence.question+'\n可按材料编号追取对照。判断改变时，指出哪条证据改变了原理由。'
             +(parent?'向 Astra 提交原评审结论须显式使用 review_to '+parent.request_id:'在本会话向用户给出判断。');
         }
-        if(review) content+='\n【共享评审 '+mail.id+'】最终答复自动保存共享全文并回传一次。缺证时用 send 的 evidence 发起请求，等待说明会留在本端。请先各用一句写“推荐”“依据”“保留意见”，再写必要细节；也可用 send 的 review_to 显式提交，text 放全文，summary 放短结论。谈动作先后、时码或像素差时引用实际返回的帧或测量；播放器启动只说明尝试播放。';
+        if(review) content+='\n【共享评审 '+mail.id+'】探索中可先用 send 的 evidence 选材或索证，评审保持开放。材料足够时按实际所见作答，动态判断须有帧序、视频或测量依据。最终答复自动回传一次，也可用 review_to 提交全文。';
         if(!notification) content+='\n'+envelope;
         const needsBrief=!briefed.get({binding:binding.id});
         if(needsBrief) content+='\n\n'+ccBrief;
@@ -800,10 +802,8 @@ export function installWorker({db, desktopDb, sessions, provider, runtime, runRe
         receiver=getReceiver.get(binding.id);
       }
     }
-    const notes=handoff ? '\n仅在方向、反馈或证据发生变化时，代用户用 '+notesHelper+' show --binding '+binding.id+' --side '+recipient+
-      ' 查看有效方向。note 记录用户原话、局部认可和证据。用户裁决、结案或转向时，由代理用 focus 更新现行方案、已结案和下一步，以 --keep 保留仍有效的约束与样品依据。方向改变要给搭档发一次短消息。' : '';
-    const quiet=handoff && recipient==='desktop' ? '\n只需同步的进度可在 note 上加 --next-cc，留到下次 Claude 业务回合。会改变眼下判断的纠正仍立即发信。' : '';
-    const brief=readPairingBrief(binding,recipient)+notes+quiet+(handoff?.notice(binding.id) || '');
+    const notes=handoff ? '\n交接用法见 '+fileURLToPath(new URL('./换新说明.md',import.meta.url))+'（配对 #'+binding.id+'）。' : '';
+    const brief=readPairingBrief(binding,recipient)+notes+(handoff?.notice(binding.id) || '');
     if(!claimNotice.run(binding.id,recipient).changes) return;
     try {
       if(recipient==='cc') {
@@ -821,7 +821,7 @@ export function installWorker({db, desktopDb, sessions, provider, runtime, runRe
         result.registered(ids);
         return;
       } else {
-        const listen=autoInbox.get(binding.id) ? '\n平时继续做手头的事，项目收件 hook 会在工具结束时提示取件。若本回合的下一步依赖 Claude 的回复，发信时用 relay.py send --follow，在后台读取同一进程的后续输出并 notify，直到回合结束。' : '';
+        const listen=autoInbox.get(binding.id) ? '\n本回合需等回复可加 --follow，在后台读取后续输出；普通来信由项目 hook 提醒。' : '';
         await queue(binding.desktop,[brief,introduction(binding)+listen].filter(Boolean).join('\n\n'));
         if(listen) db.prepare('UPDATE auto_inboxes SET hint_pending=0 WHERE binding_id=?').run(binding.id);
       }

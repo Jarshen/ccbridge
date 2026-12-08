@@ -1133,15 +1133,26 @@ test('review pauses for two evidence turns across restart; only explicit final s
   assert.deepEqual(f.mail().map(m=>m.body).slice(-1),['interim note']);
   h=f.boot(mcp);await h.tick();await h.tick();
   const result=randomUUID();
-  send(result,'--evidence-to',first,'Only partial; trace.log line 9');
-  send(result,'--evidence-to',first,'Only partial; trace.log line 9');
+  const note=path.join(path.dirname(f.storePath),'analysis.md');
+  fs.writeFileSync(note,'separate hypothesis');
+  const catalog=['send','--binding','1','--id',result,'--evidence-to',first,'--text','Only partial',
+    '--material','基线，同一输入','baseline.mp4 @ 00:09','--material','撤回版本，模拟超时','trial.mp4 @ 00:09',
+    '--interpretation-file',note];
+  relay(...catalog);relay(...catalog);
+  assert.throws(()=>relay(...catalog.slice(0,-2)));
+  assert.throws(()=>relay('send','--binding','1','--id',randomUUID(),'--text','ordinary','--material','v1','source'));
   assert.throws(()=>send(randomUUID(),'--evidence-to',first,'different'));
   h.onRequest=q=>{
     assert.ok(q.prompt.includes('Need trace') && q.prompt.includes(review));
-    ask(q,second,'Need missing measurement');
+    assert.ok(q.prompt.includes('[1] 基线，同一输入 · baseline.mp4 @ 00:09'));
+    assert.ok(q.prompt.includes('[2] 撤回版本，模拟超时 · trial.mp4 @ 00:09'));
+    assert.ok(q.prompt.includes(fs.realpathSync.native(note)) && !q.prompt.includes('separate hypothesis'));
+    ask(q,second,'Follow up [2], same input and timestamp as [1]');
   };
   h.answer='Checking missing material';await h.tick();
   assert.equal(receipt(review).conclusion_id,null);
+  assert.equal(f.db.prepare('SELECT question FROM evidence_requests WHERE request_id=?').get(second)?.question,
+    'Follow up [2], same input and timestamp as [1]',JSON.stringify(h.diagnostics));
   assert.equal(receipt(first).evidence_result_id,result);
   assert.equal(receipt(result).evidence_review_id,review);
   await h.tick();
